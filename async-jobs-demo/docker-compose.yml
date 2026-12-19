@@ -3,57 +3,110 @@ services:
     image: rabbitmq:3.13-management
     container_name: async-jobs-rabbitmq
     hostname: rabbitmq
+
     environment:
       RABBITMQ_DEFAULT_USER: appuser
       RABBITMQ_DEFAULT_PASS: apppass
+
     ports:
       - "5672:5672"
       - "15672:15672"
+
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
+
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
       retries: 20
+
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: async-jobs-postgres
+
+    environment:
+      POSTGRES_DB: jobs_db
+      POSTGRES_USER: jobs_user
+      POSTGRES_PASSWORD: jobs_password
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U jobs_user -d jobs_db -h 127.0.0.1"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
     restart: unless-stopped
 
   api:
+    image: async-jobs-api:1.0
+
     build:
-      context: ./service_a
+      context: .
+      dockerfile: service_a/Dockerfile
+
     container_name: async-jobs-api
+
     environment:
+      DATABASE_URL: postgresql://jobs_user:jobs_password@postgres:5432/jobs_db
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: appuser
       RABBITMQ_PASSWORD: apppass
       RABBITMQ_VHOST: /
+      RELAY_INTERVAL: 0.3
+
     ports:
       - "8000:8000"
+
     depends_on:
       rabbitmq:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+
     restart: unless-stopped
 
   worker:
+    image: async-jobs-worker:1.0
+
     build:
-      context: ./service_b
+      context: .
+      dockerfile: service_b/Dockerfile
+
     container_name: async-jobs-worker
+
     environment:
+      DATABASE_URL: postgresql://jobs_user:jobs_password@postgres:5432/jobs_db
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: appuser
       RABBITMQ_PASSWORD: apppass
       RABBITMQ_VHOST: /
       PROCESSING_DELAY_SECONDS: 2.5
-      PROCESSED_CACHE_PATH: /data/processed_jobs.json
-    volumes:
-      - worker_data:/data
+      RELAY_INTERVAL: 0.3
+
     depends_on:
       rabbitmq:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+
     restart: unless-stopped
 
 volumes:
   rabbitmq_data:
-  worker_data:
+  postgres_data:
